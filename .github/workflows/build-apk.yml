@@ -24,10 +24,11 @@ jobs:
 
       # The repo only needs this workflow and the project zip in the root.
       # The zip is extracted here, so nothing has to be unpacked by hand.
+      # If several zips are present, the last one in alphabetical order is used (viovault_v1_3.zip beats viovault_v1_2_fixed.zip).
       - name: Extract project zip
         run: |
           set -e
-          ZIP=$(ls -1 *.zip 2>/dev/null | head -n 1 || true)
+          ZIP=$(ls -1 *.zip 2>/dev/null | sort | tail -n 1 || true)
           if [ -z "$ZIP" ]; then
             echo "::error::No .zip file found in the repository root. Upload the VioVault project zip next to the .github folder."
             exit 1
