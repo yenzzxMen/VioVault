@@ -22,51 +22,88 @@ jobs:
           channel: stable
           cache: true
 
-      # The repo holds lib/, test/, assets/, android_patch/ and pubspec.yaml.
-      # The Android scaffold is generated here and then patched from android_patch/.
+      # The repo only needs this workflow and the project zip in the root.
+      # The zip is extracted here, so nothing has to be unpacked by hand.
+      - name: Extract project zip
+        run: |
+          set -e
+          ZIP=$(ls -1 *.zip 2>/dev/null | head -n 1 || true)
+          if [ -z "$ZIP" ]; then
+            echo "::error::No .zip file found in the repository root. Upload the VioVault project zip next to the .github folder."
+            exit 1
+          fi
+          echo "Using zip: $ZIP"
+          mkdir -p "$RUNNER_TEMP/src"
+          unzip -q -o "$ZIP" -d "$RUNNER_TEMP/src"
+          # The project may sit in a sub folder inside the zip: find pubspec.yaml
+          P=$(find "$RUNNER_TEMP/src" -name pubspec.yaml -not -path '*/android/*' | head -n 1)
+          if [ -z "$P" ]; then
+            echo "::error::pubspec.yaml not found inside the zip."
+            exit 1
+          fi
+          SRC=$(dirname "$P")
+          echo "Project root in zip: $SRC"
+          echo "SRC=$SRC" >> "$GITHUB_ENV"
+          ls -la "$SRC" "$SRC/lib" "$SRC/android_patch/kotlin"
+
       - name: Generate Android scaffold
         run: |
+          set -e
+          mkdir -p "$RUNNER_TEMP/proj"
+          cd "$RUNNER_TEMP/proj"
           flutter create --platforms=android --org com.viovault --project-name viovault .
-          # flutter create may overwrite files that are tracked in the repo (sample test, analysis options): restore ours
-          git checkout -- lib test pubspec.yaml analysis_options.yaml assets README.md 2>/dev/null || true
+          rm -rf test lib/main.dart
+          # copy our project over the generated one
+          cp -r "$SRC/lib" ./lib
+          [ -d "$SRC/test" ] && cp -r "$SRC/test" ./test || true
+          cp -r "$SRC/assets" ./assets
+          cp -r "$SRC/android_patch" ./android_patch
+          cp "$SRC/pubspec.yaml" ./pubspec.yaml
+          [ -f "$SRC/analysis_options.yaml" ] && cp "$SRC/analysis_options.yaml" ./analysis_options.yaml || true
+          echo "PROJ=$RUNNER_TEMP/proj" >> "$GITHUB_ENV"
 
       - name: Patch Android project
+        working-directory: ${{ env.PROJ }}
         run: |
           set -e
           K=android/app/src/main/kotlin/com/viovault/viovault
           mkdir -p "$K"
-          # MainActivity.kt (FragmentActivity, FLAG_SECURE, icon disguise + panel channels), overlay service and store
           cp android_patch/kotlin/*.kt "$K/"
-          # Complete manifest: no INTERNET permission, no cloud backup, launcher aliases, panel service
           cp android_patch/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
-          # Disguise icons and notification icon
           mkdir -p android/app/src/main/res/drawable
           cp android_patch/res/drawable/*.xml android/app/src/main/res/drawable/
-
           # AppCompat theme is required by BiometricPrompt
           find android/app/src/main/res -name styles.xml -exec sed -i -E 's#parent="@android:style/Theme\.[A-Za-z.]+"#parent="Theme.AppCompat.DayNight.NoActionBar"#g' {} +
-          # minSdk 24 (secure storage needs 23+, current Flutter default is 24)
+          # minSdk 24
           for f in android/app/build.gradle android/app/build.gradle.kts; do
             [ -f "$f" ] && sed -i -E 's#minSdk(Version)? ?=? ?flutter\.minSdkVersion#minSdk = 24#' "$f"
           done
           grep -n "minSdk" android/app/build.gradle* || true
           ls "$K"
 
-      - run: flutter pub get
+      - name: Get packages
+        working-directory: ${{ env.PROJ }}
+        run: flutter pub get
 
       - name: Analyze (informational)
+        working-directory: ${{ env.PROJ }}
         run: flutter analyze --no-fatal-infos --no-fatal-warnings || true
 
-      # Tests are reported but do not block the APK until the suite has been seen green once.
-      # After the first fully green run, delete the continue-on-error line to make them required.
-      - name: Run tests
+      - name: Run tests (not blocking)
+        working-directory: ${{ env.PROJ }}
         continue-on-error: true
         run: flutter test
 
-      - run: dart run flutter_launcher_icons
-      - run: flutter build apk --release
+      - name: Generate icons
+        working-directory: ${{ env.PROJ }}
+        run: dart run flutter_launcher_icons
+
+      - name: Build release APK
+        working-directory: ${{ env.PROJ }}
+        run: flutter build apk --release
 
       - name: Verify no INTERNET permission in release manifest
+        working-directory: ${{ env.PROJ }}
         run: |
           M=$(find build/app/intermediates -path '*release*' -name AndroidManifest.xml | head -n 1)
           echo "Checking: $M"
@@ -79,4 +116,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: VioVault-APK
-          path: build/app/outputs/flutter-apk/app-release.apk
+          path: ${{ env.PROJ }}/build/app/outputs/flutter-apk/app-release.apk
+          
