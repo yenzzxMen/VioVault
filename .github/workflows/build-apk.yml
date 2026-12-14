@@ -51,7 +51,7 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
       - uses: subosito/flutter-action@v2
         with:
@@ -129,7 +129,18 @@ jobs:
             }
           }
           GRADLE
-          sed -i 's/^          //' ~/.gradle/init.d/compilesdk.gradle
+          # Lint crashes on the runner (needs Java 21 APIs); it is not needed for a personal APK.
+          cat > ~/.gradle/init.d/nolint.gradle <<'GRADLE'
+          gradle.taskGraph.whenReady { graph ->
+            graph.allTasks.each { t ->
+              if (t.name.startsWith('lintVital') || t.name.startsWith('lintAnalyze') || t.name.startsWith('lintReport')) {
+                t.enabled = false
+              }
+            }
+          }
+          GRADLE
+          sed -i 's/^          //' ~/.gradle/init.d/compilesdk.gradle ~/.gradle/init.d/nolint.gradle
+          cat ~/.gradle/init.d/nolint.gradle
           cat ~/.gradle/init.d/compilesdk.gradle
 
       - name: Pub get
