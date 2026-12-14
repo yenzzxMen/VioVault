@@ -5,16 +5,48 @@ on:
     branches: [main, master]
   workflow_dispatch:
 
-concurrency:
-  group: build-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+
+      # Finds the real project folder even if the zip was uploaded inside a sub-folder,
+      # or if the .zip file itself was committed to the repo.
+      - name: Locate X-Lock project
+        run: |
+          set -e
+          echo "---- repo contents (top 3 levels) ----"
+          find . -maxdepth 3 -not -path './.git/*' | sort | head -100
+
+          find_proj() {
+            find . -type f -path '*/android_patch/kotlin/MainActivity.kt' -not -path './.git/*' -not -path './_src/*' | head -n 1
+          }
+          F=$(find_proj)
+
+          if [ -z "$F" ]; then
+            echo "Project folder not found directly, looking for a .zip inside the repo..."
+            mkdir -p _src
+            for z in $(find . -maxdepth 3 -type f -iname '*.zip' -not -path './.git/*' -not -path './_src/*'); do
+              echo "Unzipping $z"
+              unzip -q -o "$z" -d "_src/$(basename "$z" .zip)" || true
+            done
+            F=$(find . -type f -path '*/android_patch/kotlin/MainActivity.kt' -not -path './.git/*' | head -n 1)
+          fi
+
+          if [ -z "$F" ]; then
+            echo "::error::android_patch/kotlin/MainActivity.kt not found anywhere in the repo. Upload ALL files of xlock_v2_0.zip (including the android_patch folder) to the repo."
+            exit 1
+          fi
+
+          # F = <proj>/android_patch/kotlin/MainActivity.kt
+          PROJ=$(dirname "$(dirname "$(dirname "$F")")")
+          PROJ=$(cd "$PROJ" && pwd)
+          echo "Project root: $PROJ"
+          test -f "$PROJ/pubspec.yaml" || { echo "::error::pubspec.yaml missing in $PROJ"; exit 1; }
+          echo "PROJ=$PROJ" >> "$GITHUB_ENV"
+          ls -la "$PROJ" "$PROJ/android_patch" "$PROJ/android_patch/kotlin"
 
       - uses: actions/setup-java@v4
         with:
@@ -26,14 +58,23 @@ jobs:
           channel: stable
           cache: true
 
-      # Repo me sirf lib/, test/, assets/, android_patch/ aur pubspec.yaml hain.
-      # Android scaffold yahin generate hota hai, phir android_patch/ se patch.
+      # Android scaffold is generated here, then patched from android_patch/.
       - name: Generate Android scaffold
+        working-directory: ${{ env.PROJ }}
         run: |
+          # keep our own files: flutter create may overwrite them
+          mkdir -p /tmp/keep
+          cp -r lib test assets pubspec.yaml analysis_options.yaml /tmp/keep/ 2>/dev/null || true
           flutter create --platforms=android --org com.xlock --project-name xlock .
-          git checkout -- lib test pubspec.yaml analysis_options.yaml assets README.md 2>/dev/null || true
+          rm -rf lib test
+          cp -r /tmp/keep/lib ./lib
+          cp -r /tmp/keep/test ./test
+          cp -r /tmp/keep/assets/. ./assets/ 2>/dev/null || true
+          cp /tmp/keep/pubspec.yaml ./pubspec.yaml
+          cp /tmp/keep/analysis_options.yaml ./analysis_options.yaml 2>/dev/null || true
 
       - name: Patch Android project
+        working-directory: ${{ env.PROJ }}
         run: |
           set -e
           K=android/app/src/main/kotlin/com/xlock/xlock
@@ -43,9 +84,8 @@ jobs:
           mkdir -p android/app/src/main/res/drawable
           cp android_patch/res/drawable/*.xml android/app/src/main/res/drawable/
 
-          # BiometricPrompt ke liye AppCompat theme
+          # AppCompat theme is required by BiometricPrompt
           find android/app/src/main/res -name styles.xml -exec sed -i -E 's#parent="@android:style/Theme\.[A-Za-z.]+"#parent="Theme.AppCompat.DayNight.NoActionBar"#g' {} +
-
           # minSdk 24
           for f in android/app/build.gradle android/app/build.gradle.kts; do
             [ -f "$f" ] && sed -i -E 's#minSdk(Version)? ?=? ?flutter\.minSdkVersion#minSdk = 24#' "$f"
@@ -53,24 +93,29 @@ jobs:
           grep -n "minSdk" android/app/build.gradle* || true
           ls "$K"
 
-      - name: Get packages
+      - name: Pub get
+        working-directory: ${{ env.PROJ }}
         run: flutter pub get
 
       - name: Analyze (informational)
+        working-directory: ${{ env.PROJ }}
         run: flutter analyze --no-fatal-infos --no-fatal-warnings || true
 
-      # Tests fail bhi ho to APK build nahi rukega.
-      - name: Run tests
+      - name: Run tests (non-blocking)
+        working-directory: ${{ env.PROJ }}
         continue-on-error: true
         run: flutter test
 
       - name: Generate launcher icons
+        working-directory: ${{ env.PROJ }}
         run: dart run flutter_launcher_icons
 
       - name: Build release APK
+        working-directory: ${{ env.PROJ }}
         run: flutter build apk --release
 
-      - name: Verify no INTERNET permission
+      - name: Verify no INTERNET permission in release manifest
+        working-directory: ${{ env.PROJ }}
         run: |
           M=$(find build/app/intermediates -path '*release*' -name AndroidManifest.xml | head -n 1)
           echo "Checking: $M"
@@ -80,11 +125,8 @@ jobs:
             echo "OK: no INTERNET permission"
           fi
 
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: X-Lock-APK
-          path: build/app/outputs/flutter-apk/app-release.apk
-          if-no-files-found: error
-          retention-days: 30
+          path: ${{ env.PROJ }}/build/app/outputs/flutter-apk/app-release.apk
           
