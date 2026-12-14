@@ -101,6 +101,31 @@ jobs:
         working-directory: ${{ env.PROJ }}
         run: dart run flutter_launcher_icons
 
+      # Some plugins (file_picker, camera, ...) are compiled against an older Android API than
+      # flutter_plugin_android_lifecycle needs. Raise compileSdk to 36 for every plugin module.
+      - name: Force compileSdk 36 for all plugins
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/compilesdk.gradle <<'EOF'
+          gradle.allprojects { p ->
+              p.afterEvaluate {
+                  try {
+                      def ext = p.extensions.findByName('android')
+                      if (ext != null) {
+                          def cur = ext.compileSdk
+                          if (cur == null || cur < 36) {
+                              ext.compileSdk = 36
+                              println "compileSdk raised to 36 for " + p.name
+                          }
+                      }
+                  } catch (Throwable t) {
+                      println "compileSdk patch skipped for " + p.name + ": " + t.message
+                  }
+              }
+          }
+          EOF
+          cat ~/.gradle/init.d/compilesdk.gradle
+
       - name: Build release APK
         working-directory: ${{ env.PROJ }}
         run: flutter build apk --release
@@ -120,3 +145,4 @@ jobs:
         with:
           name: VioVault-APK
           path: ${{ env.PROJ }}/build/app/outputs/flutter-apk/app-release.apk
+          
