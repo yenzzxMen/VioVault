@@ -56,6 +56,8 @@ jobs:
           mkdir -p lib
           # copy our project over the generated one
           cp -r "$SRC/lib/." ./lib/
+          # fix: disguise.dart uses palOf() from store.dart but did not import it
+          grep -q "import 'store.dart'" lib/disguise.dart || sed -i "1i import 'store.dart';" lib/disguise.dart
           [ -d "$SRC/test" ] && cp -r "$SRC/test" ./test || true
           cp -r "$SRC/assets" ./assets
           cp -r "$SRC/android_patch" ./android_patch
@@ -118,4 +120,3 @@ jobs:
         with:
           name: VioVault-APK
           path: ${{ env.PROJ }}/build/app/outputs/flutter-apk/app-release.apk
-          
