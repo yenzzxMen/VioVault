@@ -103,11 +103,17 @@ jobs:
 
       # Some plugins (file_picker, camera, ...) are compiled against an older Android API than
       # flutter_plugin_android_lifecycle needs. Raise compileSdk to 36 for every plugin module.
-      - name: Force compileSdk 36 for all plugins
+      - name: Gradle fixes (compileSdk 36, no lint)
         run: |
           mkdir -p ~/.gradle/init.d
           cat > ~/.gradle/init.d/compilesdk.gradle <<'EOF'
           gradle.allprojects { p ->
+              // Lint crashes on this runner (plugin sources vs. JDK mismatch) and is not needed for the APK.
+              p.tasks.configureEach { t ->
+                  if (t.name.startsWith('lintVital') || t.name.startsWith('lintAnalyze') || t.name.startsWith('lintReport')) {
+                      t.enabled = false
+                  }
+              }
               p.afterEvaluate {
                   try {
                       def ext = p.extensions.findByName('android')
