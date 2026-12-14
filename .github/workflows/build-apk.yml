@@ -136,6 +136,30 @@ jobs:
         working-directory: ${{ env.PROJ }}
         run: flutter pub get
 
+      # The init script cannot change plugins that already read compileSdk, so patch the
+      # plugin sources in the pub cache directly (compileSdk -> 36). Build-time only, repo untouched.
+      - name: Patch plugin compileSdk to 36
+        working-directory: ${{ env.PROJ }}
+        run: |
+          python3 - <<'PY'
+          import json, re, os, glob
+          from urllib.parse import urlparse, unquote
+          cfg = json.load(open('.dart_tool/package_config.json'))
+          base = os.path.abspath('.dart_tool')
+          n = 0
+          for pkg in cfg['packages']:
+              root = pkg['rootUri']
+              path = unquote(urlparse(root).path) if root.startswith('file:') else os.path.normpath(os.path.join(base, root))
+              for f in glob.glob(os.path.join(path, 'android', 'build.gradle*')):
+                  t = open(f).read()
+                  new = re.sub(r'(compileSdk(?:Version)?)(\s*=?\s*)(\d+)', lambda m: m.group(1) + m.group(2) + '36' if int(m.group(3)) < 36 else m.group(0), t)
+                  if new != t:
+                      open(f, 'w').write(new)
+                      n += 1
+                      print('patched', pkg['name'], os.path.basename(f))
+          print('files patched:', n)
+          PY
+
       - name: Analyze (informational)
         working-directory: ${{ env.PROJ }}
         run: flutter analyze --no-fatal-infos --no-fatal-warnings || true
