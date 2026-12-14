@@ -52,9 +52,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/proj"
           cd "$RUNNER_TEMP/proj"
           flutter create --platforms=android --org com.viovault --project-name viovault .
-          rm -rf test lib/main.dart
+          rm -rf test lib
+          mkdir -p lib
           # copy our project over the generated one
-          cp -r "$SRC/lib" ./lib
+          cp -r "$SRC/lib/." ./lib/
           [ -d "$SRC/test" ] && cp -r "$SRC/test" ./test || true
           cp -r "$SRC/assets" ./assets
           cp -r "$SRC/android_patch" ./android_patch
